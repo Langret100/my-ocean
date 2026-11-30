@@ -1,0 +1,2 @@
+importScripts('vision.js');
+self.onmessage=async e=>{const {source,id,requireFrame,detectOnly}=e.data;try{const out=Vision.fromSource(source,{requireFrame,detectOnly});let r=out.result;if(r){const blob=await r.canvas.convertToBlob({type:'image/png'});r={blob,scale:r.scale,features:r.features,fingerprint:r.fingerprint}}self.postMessage({id,frame:out.frame,w:out.w,h:out.h,result:r});}catch(err){self.postMessage({id,error:String(err)})}finally{source.close?.()}};

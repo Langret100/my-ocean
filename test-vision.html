@@ -1,0 +1,3 @@
+<!doctype html><script src="vision.js"></script><pre id="result">starting</pre><script>
+const im=new Image(); im.onload=()=>{try{const r=Vision.fromSource(im,{requireFrame:false});document.getElementById('result').textContent=JSON.stringify({type:r.result?.features?.type,head:r.result?.features?.head,aspect:r.result?.features?.aspect,fill:r.result?.features?.fill,confidence:r.result?.features?.confidence,metrics:r.result?.features?.metrics});}catch(e){document.getElementById('result').textContent=String(e.stack)}};im.onerror=()=>document.getElementById('result').textContent='image error';im.src='sample-fish.png';
+</script>
