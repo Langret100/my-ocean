@@ -43,3 +43,17 @@
 #stage,#stage *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
 #stage img{-webkit-user-drag:none;user-drag:none}
 #stage .panel input,#stage .panel textarea{-webkit-user-select:text;user-select:text}
+
+/* Launch-time camera picker for devices with two or more cameras. */
+#camPick{position:absolute;inset:0;z-index:7;display:grid;place-items:center;background:rgba(2,22,34,.84);touch-action:manipulation}
+#camPick[hidden]{display:none}
+.cam-pick-box{width:min(92%,1100px);max-height:94%;overflow:auto;text-align:center}
+.cam-pick-box h2{font-size:clamp(18px,2.2vw,40px);margin:0 0 .3em;letter-spacing:-.04em}
+.cam-pick-box p{margin:0 0 1.2em;color:#cfeff2;font-size:clamp(11px,1.1vw,20px)}
+#camPickList{display:flex;flex-wrap:wrap;gap:16px;justify-content:center}
+.cam-tile{position:relative;flex:1 1 300px;max-width:520px;display:grid;gap:6px;padding:10px;border-radius:14px;background:#0c3549e6;border:2px solid #a2e6ed55;white-space:normal;text-align:center}
+.cam-tile.last{border-color:#91ffcf}
+.cam-tile video{width:100%;aspect-ratio:16/9;object-fit:contain;background:#061926;border-radius:9px}
+.cam-note{position:absolute;left:10px;right:10px;top:10px;aspect-ratio:16/9;display:grid;place-items:center;color:#a6c6d4;pointer-events:none;font-size:.9em}
+.cam-tile strong{font-size:1.15em}
+.cam-tile small{color:#a8c6d2;font-size:.85em}
