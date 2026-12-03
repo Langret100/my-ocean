@@ -13,6 +13,6 @@ with sync_playwright() as p:
  result=page.evaluate('''()=>{const a=window.AquaApp?.aqua;return {initialized:!!a,items:a?.items?.length,mode:a?.renderer?.mode||'WebGL',fps:a?.fps,worker:typeof Vision}}''')
  print('APP',result,'ERRORS',errs[:5]);assert result['initialized'] and result['items']==3 and not errs
  # Stress entity cap using the demo factory, no server needed.
- count=page.evaluate('''()=>{const a=window.AquaApp.aqua;for(let i=0;i<25;i++){let d=Demo.draw('fish',i%3,true);d.type='fish';a.add(d,true)}return {count:a.items.length,queue:a.queue.length,widths:a.items.filter(e=>e.data.type==='fish').map(e=>e.w)}}''')
- print('CAP',str(count)[:400]);assert count['count']==20 and max(count['widths'])<=210
+ count=page.evaluate('''()=>{const a=window.AquaApp.aqua;for(let i=0;i<55;i++){let d=Demo.draw('fish',i%3,true);d.type='fish';a.add(d,true)}return {count:a.items.length,queue:a.queue.length,widths:a.items.filter(e=>e.data.type==='fish').map(e=>e.w)}}''')
+ print('CAP',str(count)[:400]);assert count['count']==50 and max(count['widths'])<=147.01
  b.close()
