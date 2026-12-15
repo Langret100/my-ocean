@@ -41,7 +41,7 @@ if(uType<.5){
 }else if(uType<1.5){
   // Human/mermaid: stationary torso, arms at far sides, kicking legs below hips.
   float side=smoothstep(.21,.43,abs(p.x-uCore.x));
-  float arm=side*(1.-smoothstep(.48,.68,p.y));
+  float arm=side*smoothstep(.34,.43,p.y)*(1.-smoothstep(.58,.75,p.y));
   float leg=smoothstep(.75,.91,p.y);
   float left=p.x<uCore.x?-1.:1.;
   p.y+=sin(beat*4.5+left*1.5)*.026*arm;
@@ -111,9 +111,11 @@ rig(c,e,t){
     }
   }else if(k==='human'){
     // Upright human/mermaid: torso never rotates, left/right arms and feet only.
-    part(.22,0,.78,.72,.5,.5,0);
-    part(0,0,.22,.58,.22,.25,Math.sin(phase*3.9)*.13);
-    part(.78,0,1,.58,.78,.25,-Math.sin(phase*3.9)*.13);
+    // Keep the entire head (including ears/hair) intact. Never rotate facial strips.
+    part(0,0,1,.36,.5,.18,0);
+    part(.22,.36,.78,.72,.5,.5,0);
+    part(0,.36,.22,.72,.22,.36,Math.sin(phase*3.9)*.10);
+    part(.78,.36,1,.72,.78,.36,-Math.sin(phase*3.9)*.10);
     part(0,.72,.5,1,.43,.72,Math.sin(phase*4.3)*.065);
     part(.5,.72,1,1,.57,.72,-Math.sin(phase*4.3)*.065);
   }else if(k==='crab'){

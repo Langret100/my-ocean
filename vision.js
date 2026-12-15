@@ -36,29 +36,66 @@ function segment(im){
   const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
   // A white reference is estimated separately across the sheet; gradual lamp shadows
   // must never become painted pixels solely because they are darker than white.
+  // Fit a smooth, spatially varying paper reference. Dark tiles occupied by
+  // paint are outliers, not a new white point; dark *paper* remains valid when
+  // its brightness follows the surrounding illumination gradient.
   const references=[];
+  const basis=(x,y)=>[1,x,y,x*x,x*y,y*y,x*x*x,x*x*y,x*y*y,y*y*y];
+  const light=v=>.299*v[0]+.587*v[1]+.114*v[2];
   for(let ty=0;ty<th;ty++)for(let tx=0;tx<tw;tx++){
     const samples=[];
     for(let y=ty*tile;y<Math.min(h,(ty+1)*tile);y+=3)
       for(let x=tx*tile;x<Math.min(w,(tx+1)*tile);x+=3){
         const k=(y*w+x)*4,r=d[k],g=d[k+1],b=d[k+2];
-        if(Math.max(r,g,b)-Math.min(r,g,b)<36)samples.push([r,g,b]);
+        if(Math.max(r,g,b)-Math.min(r,g,b)<48)samples.push([r,g,b]);
       }
-    samples.sort((a,b)=>(a[0]+a[1]+a[2])-(b[0]+b[1]+b[2]));
-    references.push(samples.length>8?samples[Math.floor(samples.length*.88)]:null);
+    samples.sort((a,b)=>light(a)-light(b));
+    const ref=samples.length>=10?samples[Math.floor((samples.length-1)*.82)]:null;
+    references.push({ref,f:basis(2*(tx+.5)/tw-1,2*(ty+.5)/th-1),tx,ty,weight:ref?1:0});
   }
-  const valid=references.filter(Boolean).sort((a,b)=>(a[0]+a[1]+a[2])-(b[0]+b[1]+b[2]));
-  if(!valid.length)return null;
-  const ref=valid[Math.floor(valid.length*.76)];
-  const refSum=ref[0]+ref[1]+ref[2];
-  const whites=references.map(v=>!v||v[0]+v[1]+v[2]<refSum-164?ref:v);
+  if(references.filter(v=>v.ref).length<12)return null;
+  function fit(channel){
+    const n=10,m=Array.from({length:n},()=>new Float64Array(n+1));
+    for(const {ref,f,weight} of references){if(!ref||!weight)continue;
+      for(let i=0;i<n;i++){for(let j=0;j<n;j++)m[i][j]+=weight*f[i]*f[j];m[i][n]+=weight*f[i]*ref[channel];}}
+    for(let i=0;i<n;i++)m[i][i]+=.015;
+    for(let i=0;i<n;i++){
+      let k=i;for(let j=i+1;j<n;j++)if(Math.abs(m[j][i])>Math.abs(m[k][i]))k=j;
+      [m[i],m[k]]=[m[k],m[i]];const v=m[i][i];if(Math.abs(v)<1e-8)return null;
+      for(let j=i;j<=n;j++)m[i][j]/=v;
+      for(let k=0;k<n;k++)if(k!==i){const v=m[k][i];for(let j=i;j<=n;j++)m[k][j]-=v*m[i][j];}
+    }
+    return m.map(r=>r[n]);
+  }
+  const predict=(f,c)=>f.reduce((sum,v,i)=>sum+v*c[i],0);
+  let coeff;
+  for(let pass=0;pass<5;pass++){
+    coeff=[0,1,2].map(fit);if(coeff.some(v=>!v))return null;
+    for(const v of references){if(!v.ref)continue;
+      const expected=light(coeff.map(c=>predict(v.f,c))),error=light(v.ref)-expected;
+      // Asymmetric robust weighting: ink lowers brightness, not vice versa.
+      v.weight=error<0?Math.min(1,9/Math.max(9,-error))**3:Math.min(1,24/Math.max(24,error));
+    }
+  }
+  const residuals=references.map(v=>{
+    if(!v.ref||v.weight<.3)return null;
+    return coeff.map((c,ch)=>clamp(v.ref[ch]-predict(v.f,c),-24,24));
+  });
+  const whites=references.map(v=>{
+    let total=0,delta=[0,0,0];
+    for(let yy=Math.max(0,v.ty-2);yy<=Math.min(th-1,v.ty+2);yy++)for(let xx=Math.max(0,v.tx-2);xx<=Math.min(tw-1,v.tx+2);xx++){
+      const r=residuals[yy*tw+xx];if(!r)continue;
+      const weight=1/(1+3*((xx-v.tx)**2+(yy-v.ty)**2));total+=weight;for(let c=0;c<3;c++)delta[c]+=r[c]*weight;
+    }
+    return coeff.map((c,ch)=>clamp(predict(v.f,c)+(total?delta[ch]/total:0),48,255));
+  });
   const colors=new Uint8Array(N*3),luma=new Float32Array(N),sat=new Uint8Array(N);
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
     const i=y*w+x,k=i*4,j=i*3,ax=clamp(x/tile-.5,0,tw-1),ay=clamp(y/tile-.5,0,th-1),tx=Math.floor(ax),ty=Math.floor(ay),fx=ax-tx,fy=ay-ty,t1=Math.min(tw-1,tx+1),u1=Math.min(th-1,ty+1);
     let hi=0,lo=255;
     for(let ch=0;ch<3;ch++){
       const paper=(whites[ty*tw+tx][ch]*(1-fx)+whites[ty*tw+t1][ch]*fx)*(1-fy)+(whites[u1*tw+tx][ch]*(1-fx)+whites[u1*tw+t1][ch]*fx)*fy;
-      const v=clamp(d[k+ch]*255/Math.max(80,paper),0,255);
+      const v=clamp(d[k+ch]*255/Math.max(48,paper),0,255);
       colors[j+ch]=v;hi=Math.max(hi,v);lo=Math.min(lo,v);
     }
     luma[i]=.299*colors[j]+.587*colors[j+1]+.114*colors[j+2];sat[i]=hi-lo;
@@ -69,7 +106,7 @@ function segment(im){
   for(let y=0;y<h;y++){let rowSum=0;for(let x=0;x<w;x++){
     rowSum+=luma[y*w+x];integ[(y+1)*stride+x+1]=integ[y*stride+x+1]+rowSum;
   }}
-  const contrast=new Float32Array(N),ink=new Uint8Array(N);
+  const contrast=new Float32Array(N),ink=new Uint8Array(N),strong=new Uint8Array(N);
   let inkCount=0,coloredCount=0,solidDarkCount=0;
   const r=8;
   for(let y=3;y<h-3;y++)for(let x=3;x<w-3;x++){
@@ -80,8 +117,13 @@ function segment(im){
     const ch=sat[i],loss=255-luma[i];
     // Lower threshold only for narrow, genuinely high-contrast pencil strokes.
     // Avoid accepting grey shadow patches based on absolute darkness alone.
-    const solidBlack=luma[i]<108&&loss>112;
-    if(solidBlack||(edge>6.8&&loss>6)||(ch>19&&loss>8&&luma[i]<249)){
+    const solidBlack=luma[i]<120&&loss>125;
+    const j=i*3,deficit=255-Math.min(colors[j],colors[j+1],colors[j+2]);
+    // Yellow and pastel ink can have almost white luminance but a distinct
+    // deficit in one channel. Do not require both chroma and dark luminance.
+    const pigment=ch>=18&&deficit>=21,stroke=edge>8&&loss>13;
+    if(solidBlack||pigment||stroke||(ch>=10&&deficit>=14&&edge>2)){
+      strong[i]=solidBlack||pigment||(edge>15&&loss>25)?1:0;
       ink[i]=1;inkCount++;if(ch>19)coloredCount++;if(solidBlack)solidDarkCount++;
     }
   }
@@ -98,40 +140,41 @@ function segment(im){
           if(ink[z]&&!seen[z]){seen[z]=1;queue[tail++]=z;}
         }
     }
-    if(tail>=12)components.push(queue.slice(0,tail));
+    let seeds=0;for(let j=0;j<tail;j++)seeds+=strong[queue[j]];
+    if(tail>=12&&seeds>=Math.max(3,tail*.025))components.push(queue.slice(0,tail));
     else for(let j=0;j<tail;j++)ink[queue[j]]=0;
   }
-  // Eliminate detached horizontal sheet-frame remnants BEFORE shape analysis.
-  // Require a long, thin, nearly level line, low in the captured square. Never
-  // delete dark interior paint or a horizontal stroke connected to the animal.
+  // A warped frame can be curved or tilted. Strip long detached lines at
+  // ANY edge, not just the bottom. A line connected to a drawing is ambiguous:
+  // refuse that scan rather than accidentally flooding the whole paper.
   for(let z=components.length-1;z>=0;z--){
-    const comp=components[z];let lx=w,rx=-1,ty=h,by=-1;
-    for(const i of comp){const x=i%w,y=(i/w)|0;lx=Math.min(lx,x);rx=Math.max(rx,x);ty=Math.min(ty,y);by=Math.max(by,y)}
-    const bw=rx-lx+1,bh=by-ty+1;
-    if(bw>w*.35&&bh<=Math.max(9,bw*.038)&&ty>h*.63&&comp.length>=bw*.5){
-      for(const i of comp)ink[i]=0;
-      components.splice(z,1);
+    const comp=components[z];let lx=w,rx=-1,ty=h,by=-1,edge=0,dark=0,pigment=0;
+    for(const i of comp){const x=i%w,y=(i/w)|0;lx=Math.min(lx,x);rx=Math.max(rx,x);ty=Math.min(ty,y);by=Math.max(by,y);
+      if(x<12||x>=w-12||y<12||y>=h-12)edge++;
+      if(luma[i]<120)dark++;if(sat[i]>=18)pigment++;
     }
-  }
-  // Ignore a separate L-shaped sheet/crop boundary. It is not a creature:
-  // most of its ink sits on one vertical edge and its bottom horizontal edge.
-  // This was the dominant extraneous stroke in the supplied pencil photo.
-  for(let z=components.length-1;z>=0;z--){
-    const comp=components[z];let lx=w,rx=0,ty=h,by=0;
-    for(const i of comp){let x=i%w,y=(i/w)|0;lx=Math.min(lx,x);rx=Math.max(rx,x);ty=Math.min(ty,y);by=Math.max(by,y)}
-    const bw=rx-lx+1,bh=by-ty+1;
-    if(bw<w*.19||bh<h*.34||comp.length<120)continue;
+    const bw=rx-lx+1,bh=by-ty+1,atEdge=lx<12||rx>=w-12||ty<12||by>=h-12;
+    const longLine=(bw>w*.35&&bh<=Math.max(10,bw*.06)&&(ty>h*.63||by<h*.27))||
+      (bh>h*.35&&bw<=Math.max(10,bh*.06)&&(lx>w*.73||rx<w*.27));
     let edgeX=0,edgeY=0;
     for(const i of comp){const x=i%w,y=(i/w)|0;if(x>=rx-7||x<=lx+7)edgeX++;if(y>=by-7||y<=ty+7)edgeY++;}
-    if(edgeX/comp.length>.53&&edgeY/comp.length>.22){
-      for(const i of comp)ink[i]=0;
-      components.splice(z,1);
+    const frameShape=bw>w*.19&&bh>h*.34&&comp.length>=120&&edgeX/comp.length>.53&&edgeY/comp.length>.22;
+    const edgeRemnant=atEdge&&(bw>w*.48||bh>h*.48)&&edge/comp.length>.28;
+    const diffuse=atEdge&&(bw>w*.35||bh>h*.35)&&comp.length/(bw*bh)>.27&&dark/comp.length<.10&&pigment/comp.length<.12;
+    if(longLine||frameShape||edgeRemnant||diffuse){
+      for(const i of comp)ink[i]=0;components.splice(z,1);
     }
   }
   if(!components.length)return null;
   const maxSize=Math.max(...components.map(a=>a.length));
   if(maxSize<40)return null;
-  for(const comp of components)if(comp.length<Math.max(12,maxSize*.012))for(const i of comp)ink[i]=0;
+  const main=components.reduce((a,b)=>a.length>=b.length?a:b);
+  let ml=w,mr=0,mt=h,mb=0;
+  for(const i of main){const x=i%w,y=(i/w)|0;ml=Math.min(ml,x);mr=Math.max(mr,x);mt=Math.min(mt,y);mb=Math.max(mb,y);}
+  for(const comp of components){
+    let near=false;for(const i of comp){const x=i%w,y=(i/w)|0;if(x>=ml-18&&x<=mr+18&&y>=mt-18&&y<=mb+18){near=true;break;}}
+    if(comp.length<Math.max(12,maxSize*.012)||(!near&&comp.length<maxSize*.04))for(const i of comp)ink[i]=0;
+  }
   const dil=new Uint8Array(N),closed=new Uint8Array(N);
   for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++){
     const i=y*w+x;for(let dy=-1;dy<=1&&!dil[i];dy++)for(let dx=-1;dx<=1;dx++)if(ink[i+dy*w+dx]){dil[i]=1;break;}
@@ -154,60 +197,55 @@ function segment(im){
     if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;filled++;
   }
   if(filled<N*.0010||filled>N*.67||minX<3||minY<3||maxX>w-4||maxY>h-4)return null;
-  // Secondary paint mask: preserve filled coloured areas inside a closed outline,
-  // even when they have weak local edge contrast. White paper interiors remain
-  // transparent because they stay too close to the per-sheet white reference.
-  const paint=new Uint8Array(N);
-  let paintCount=0;
-  for(let i=0;i<N;i++){
-    if(seen[i]||ink[i])continue;
-    const j=i*3,dr=255-colors[j],dg=255-colors[j+1],db=255-colors[j+2];
-    const power=Math.hypot(dr,dg,db),ch=sat[i],lum=luma[i];
-    if((power>16&&(ch>7||lum<238))||power>28||(ch>14&&lum<247)){
-      paint[i]=1;paintCount++;
-    }
-  }
   // Reject huge diffuse grey stains and shadow shapes. They may be safely retried
   // with improved illumination rather than appearing as a white 'cloud'.
   // Broad mid-grey patches are likely cast shadows. Dense near-black paint is
   // intentional artwork and must not be rejected as a shadow.
-  let remainingInk=0,remainingDark=0,remainingColor=0;
-  for(let i=0;i<N;i++)if(ink[i]||paint[i]){remainingInk++;if(luma[i]<108)remainingDark++;if(sat[i]>19)remainingColor++;}
-  if(remainingInk>N*.15&&remainingColor<remainingInk*.08&&remainingDark<remainingInk*.30)return null;
+  // Do not reject a large grey drawing solely because it has no chroma.
+  // The frame/exterior checks above still reject page-sized artefacts.
   const pad=3,x0=minX-pad,y0=minY-pad,cw=maxX-minX+1+2*pad,ch=maxY-minY+1+2*pad;
   const c=canvas(cw,ch),ctx=c.getContext('2d'),out=ctx.createImageData(cw,ch),shape=ctx.createImageData(cw,ch);
-  const offset=[[-2,0],[-1,0],[1,0],[2,0],[0,-2],[0,-1],[0,1],[0,2],[-1,-1],[1,-1],[-1,1],[1,1]];
+  // Render independently of the contour seed mask. A continuous painted
+  // interior need not contain a local gradient. Only the exterior edge is
+  // anti-aliased; interior pigment retains its corrected RGB and opacity.
   for(let y=0;y<ch;y++)for(let x=0;x<cw;x++){
     const xx=x+x0,yy=y+y0,i=yy*w+xx,k=(y*cw+x)*4;
     if(xx<0||yy<0||xx>=w||yy>=h||seen[i])continue;
-    const j=i*3;
+    const j=i*3,chroma=sat[i],loss=255-luma[i];
+    const deficit=255-Math.min(colors[j],colors[j+1],colors[j+2]);
     shape.data[k]=colors[j];shape.data[k+1]=colors[j+1];shape.data[k+2]=colors[j+2];shape.data[k+3]=255;
-    if(!ink[i]&&!paint[i])continue;
-    const chroma=sat[i],edge=contrast[i];
-    let alpha;
-    if(!ink[i]){
-      const dr=255-colors[j],dg=255-colors[j+1],db=255-colors[j+2],power=Math.hypot(dr,dg,db);
-      alpha=clamp(Math.max((power-8)/34,(chroma-5)/20),.14,.96);
-      for(let channel=0;channel<3;channel++)out.data[k+channel]=clamp((colors[j+channel]-255*(1-alpha))/Math.max(.001,alpha),0,255);
-    }else if(chroma<18){
-      // The faint pencil must be darkened, but the falling shadow is not ink.
-      const solidBlack=luma[i]<108&&(255-luma[i])>112;
-      alpha=solidBlack?clamp((160-luma[i])/100,.62,1):clamp((edge-3.1)/15.5,0,.94);
-      if(alpha<.075)continue;
-      const grey=solidBlack?clamp(luma[i],0,65):clamp(45+(18-edge)*1.25,35,88);
-      out.data[k]=grey;out.data[k+1]=grey;out.data[k+2]=grey;
-    }else{
-      const dr=255-colors[j],dg=255-colors[j+1],db=255-colors[j+2],power=Math.hypot(dr,dg,db);
-      let peak=power;
-      for(const [dx,dy] of offset){const nx=xx+dx,ny=yy+dy;if(nx<0||nx>=w||ny<0||ny>=h)continue;
-        const n=ny*w+nx;if(!ink[n]&&!paint[n])continue;
-        const nj=n*3,rr=255-colors[nj],gg=255-colors[nj+1],bb=255-colors[nj+2],v=Math.hypot(rr,gg,bb);
-        if(v>peak&&(dr*rr+dg*gg+db*bb)>power*v*.94)peak=v;
-      }
-      alpha=clamp((power-3)/Math.max(9,peak-3),.08,1);
-      for(let channel=0;channel<3;channel++)out.data[k+channel]=clamp((colors[j+channel]-255*(1-alpha))/Math.max(.001,alpha),0,255);
+    const interior=!seen[i-1]&&!seen[i+1]&&!seen[i-w]&&!seen[i+w];
+    const pigment=chroma>=9&&deficit>=14;
+    const neutral=loss>=24;
+    const stroke=ink[i]&&contrast[i]>8&&loss>=13;
+    // At the outside boundary only, use measured weak pigment to preserve AA.
+    // Never extend the silhouette or fill unpainted regions by neighbour colour.
+    const softEdge=!interior&&ink[i]&&deficit>=12&&(chroma>=7||loss>=13);
+    if(!pigment&&!neutral&&!stroke&&!softEdge)continue;
+    let alpha=1;
+    if(!interior){
+      alpha=clamp(Math.max((deficit-8)/24,(loss-8)/32),.15,1);
     }
+    for(let c=0;c<3;c++)out.data[k+c]=clamp((colors[j+c]-255*(1-alpha))/alpha,0,255);
     out.data[k+3]=Math.round(alpha*255);
+  }
+  // Small white highlights inside genuinely painted regions (eyes, goggles)
+  // must not become holes through to the ocean. Large unpainted interiors and
+  // open spaces between limbs still stay transparent.
+  const visited=new Uint8Array(cw*ch),holes=new Int32Array(cw*ch);
+  for(let start=0;start<cw*ch;start++){
+    if(visited[start]||!shape.data[start*4+3]||out.data[start*4+3]>=128)continue;
+    let head=0,tail=1,boundary=0,painted=0,open=false;holes[0]=start;visited[start]=1;
+    while(head<tail){const i=holes[head++],x=i%cw,y=(i/cw)|0;
+      for(const n of [x>0?i-1:-1,x<cw-1?i+1:-1,y>0?i-cw:-1,y<ch-1?i+cw:-1]){
+        if(n<0||!shape.data[n*4+3]){open=true;continue;}
+        if(out.data[n*4+3]>=128){boundary++;const k=n*4;if(out.data[k+3]>200)painted++;continue;}
+        if(!visited[n]){visited[n]=1;holes[tail++]=n;}
+      }
+    }
+    if(!open&&tail<=Math.min(400,cw*ch*.009)&&boundary&&painted/boundary>.45){
+      for(let j=0;j<tail;j++){const k=holes[j]*4;for(let c=0;c<3;c++)out.data[k+c]=shape.data[k+c];out.data[k+3]=255;}
+    }
   }
   ctx.putImageData(out,0,0);
   return {canvas:c,image:typeof c.toDataURL==='function'?c.toDataURL('image/png'):null,scale:Math.max(cw/w,ch/h),features:analyse(shape),fingerprint:fingerprint(out)};
@@ -280,6 +318,21 @@ if(forkStrong&&aspect>1.25&&aspect<3.8&&fill<.55){type='fish';confidence=Math.ma
 if(type==='other'&&aspect>1.35&&fill<.32&&branches<=3&&sym<.9){type='fish';confidence=.53}
 // Unusually symmetrical silhouettes may be other animals; don't undo a clear pen-fish cue.
 if(type==='fish'&&!strokeFish&&(sym>.92||upperRuns>=6||lowerRuns>=6)){type='other';confidence=.50}
+// Narrow upright figures: look for two substantial legs across many rows
+// and a head/neck transition. Counting the maximum number of tiny runs alone
+// mislabels divers as jellyfish when flippers or highlights split a few rows.
+if(aspect<.95&&aspect>.27&&coreRadius>.17&&cy<.48&&topCenter>.67){
+  let two=0,rowsTested=0,neck=1,headSpan=0;
+  for(let y=Math.floor(h*.08);y<Math.floor(h*.92);y++){
+    let runs=[],start=-1;
+    for(let x=0;x<=w;x++){const on=x<w&&mask[y*w+x];if(on&&start<0)start=x;if(!on&&start>=0){if(x-start>=Math.max(3,w*.035))runs.push([start,x]);start=-1;}}
+    const span=runs.length?(runs[runs.length-1][1]-runs[0][0])/w:0;
+    if(y<h*.29)headSpan=Math.max(headSpan,span);
+    if(y>h*.28&&y<h*.40&&span>0)neck=Math.min(neck,span);
+    if(y>h*.67){rowsTested++;if(runs.length===2&&runs[1][0]-runs[0][1]>w*.035&&runs.every(r=>r[1]-r[0]>w*.055))two++;}
+  }
+  if(headSpan>.35&&neck<headSpan*.84&&two>rowsTested*.52){type='human';confidence=.82;}
+}
 const tailJoint=fishTailRoot(profile,head);
 return {cx,cy,head,tailRoot:tailJoint.root,tailConfidence:tailJoint.confidence,tips,aspect,fill,branches,type,confidence,metrics:{top,bottom,mid,leftNeck,rightNeck,upperRuns,lowerRuns,upperSpan,lowerSpan,sym,topCenter,lowerCenter,coreRadius}}}
 function fromSource(source,{requireFrame=true,detectOnly=false}={}){let sw=source.videoWidth||source.naturalWidth||source.width,sh=source.videoHeight||source.naturalHeight||source.height;if(!sw||!sh)return {frame:null,result:null};let ratio=Math.min(1,720/Math.max(sw,sh)),w=Math.max(1,Math.round(sw*ratio)),h=Math.max(1,Math.round(sh*ratio)), c=canvas(w,h),ctx=c.getContext('2d',{willReadFrequently:true});ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);ctx.drawImage(source,0,0,w,h);let im=ctx.getImageData(0,0,w,h),frame=detectFrame(im);if((!frame&&requireFrame)||detectOnly)return {frame,result:null,w,h};let corrected;if(frame){const scale=Math.min(1,1500/Math.max(sw,sh)),hi=canvas(Math.round(sw*scale),Math.round(sh*scale)),hx=hi.getContext('2d',{willReadFrequently:true});hx.drawImage(source,0,0,hi.width,hi.height);corrected=warp(hx.getImageData(0,0,hi.width,hi.height),frame.map(p=>[p[0]*hi.width/w,p[1]*hi.height/h]))}else{const tmp=canvas(S,S),tc=tmp.getContext('2d');tc.fillStyle='white';tc.fillRect(0,0,S,S);let f=Math.min((S-20)/sw,(S-20)/sh);tc.drawImage(source,(S-sw*f)/2,(S-sh*f)/2,sw*f,sh*f);corrected=tc.getImageData(0,0,S,S)}return {frame,result:segment(corrected),w,h}}
