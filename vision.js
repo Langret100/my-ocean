@@ -154,12 +154,25 @@ function segment(im){
     if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;filled++;
   }
   if(filled<N*.0010||filled>N*.67||minX<3||minY<3||maxX>w-4||maxY>h-4)return null;
+  // Secondary paint mask: preserve filled coloured areas inside a closed outline,
+  // even when they have weak local edge contrast. White paper interiors remain
+  // transparent because they stay too close to the per-sheet white reference.
+  const paint=new Uint8Array(N);
+  let paintCount=0;
+  for(let i=0;i<N;i++){
+    if(seen[i]||ink[i])continue;
+    const j=i*3,dr=255-colors[j],dg=255-colors[j+1],db=255-colors[j+2];
+    const power=Math.hypot(dr,dg,db),ch=sat[i],lum=luma[i];
+    if((power>16&&(ch>7||lum<238))||power>28||(ch>14&&lum<247)){
+      paint[i]=1;paintCount++;
+    }
+  }
   // Reject huge diffuse grey stains and shadow shapes. They may be safely retried
   // with improved illumination rather than appearing as a white 'cloud'.
   // Broad mid-grey patches are likely cast shadows. Dense near-black paint is
   // intentional artwork and must not be rejected as a shadow.
   let remainingInk=0,remainingDark=0,remainingColor=0;
-  for(let i=0;i<N;i++)if(ink[i]){remainingInk++;if(luma[i]<108)remainingDark++;if(sat[i]>19)remainingColor++;}
+  for(let i=0;i<N;i++)if(ink[i]||paint[i]){remainingInk++;if(luma[i]<108)remainingDark++;if(sat[i]>19)remainingColor++;}
   if(remainingInk>N*.15&&remainingColor<remainingInk*.08&&remainingDark<remainingInk*.30)return null;
   const pad=3,x0=minX-pad,y0=minY-pad,cw=maxX-minX+1+2*pad,ch=maxY-minY+1+2*pad;
   const c=canvas(cw,ch),ctx=c.getContext('2d'),out=ctx.createImageData(cw,ch),shape=ctx.createImageData(cw,ch);
@@ -169,10 +182,14 @@ function segment(im){
     if(xx<0||yy<0||xx>=w||yy>=h||seen[i])continue;
     const j=i*3;
     shape.data[k]=colors[j];shape.data[k+1]=colors[j+1];shape.data[k+2]=colors[j+2];shape.data[k+3]=255;
-    if(!ink[i])continue;
+    if(!ink[i]&&!paint[i])continue;
     const chroma=sat[i],edge=contrast[i];
     let alpha;
-    if(chroma<18){
+    if(!ink[i]){
+      const dr=255-colors[j],dg=255-colors[j+1],db=255-colors[j+2],power=Math.hypot(dr,dg,db);
+      alpha=clamp(Math.max((power-8)/34,(chroma-5)/20),.14,.96);
+      for(let channel=0;channel<3;channel++)out.data[k+channel]=clamp((colors[j+channel]-255*(1-alpha))/Math.max(.001,alpha),0,255);
+    }else if(chroma<18){
       // The faint pencil must be darkened, but the falling shadow is not ink.
       const solidBlack=luma[i]<108&&(255-luma[i])>112;
       alpha=solidBlack?clamp((160-luma[i])/100,.62,1):clamp((edge-3.1)/15.5,0,.94);
@@ -183,12 +200,12 @@ function segment(im){
       const dr=255-colors[j],dg=255-colors[j+1],db=255-colors[j+2],power=Math.hypot(dr,dg,db);
       let peak=power;
       for(const [dx,dy] of offset){const nx=xx+dx,ny=yy+dy;if(nx<0||nx>=w||ny<0||ny>=h)continue;
-        const n=ny*w+nx;if(!ink[n])continue;
+        const n=ny*w+nx;if(!ink[n]&&!paint[n])continue;
         const nj=n*3,rr=255-colors[nj],gg=255-colors[nj+1],bb=255-colors[nj+2],v=Math.hypot(rr,gg,bb);
         if(v>peak&&(dr*rr+dg*gg+db*bb)>power*v*.94)peak=v;
       }
       alpha=clamp((power-3)/Math.max(9,peak-3),.08,1);
-      for(let channel=0;channel<3;channel++)out.data[k+channel]=clamp((colors[j+channel]-255*(1-alpha))/alpha,0,255);
+      for(let channel=0;channel<3;channel++)out.data[k+channel]=clamp((colors[j+channel]-255*(1-alpha))/Math.max(.001,alpha),0,255);
     }
     out.data[k+3]=Math.round(alpha*255);
   }
